@@ -1,0 +1,157 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper function to check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+    
+    // Helper function to check if user is accessing their own data
+    function isUser(userId) {
+      return request.auth.uid == userId;
+    }
+    
+    // Helper function to check if user exists
+    function userExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+    
+    // Helper function to validate task data
+    function isValidTask() {
+      return (
+        request.resource.data.keys().hasAll([
+          'title', 'description', 'subject', 'dueDate', 
+          'priority', 'isCompleted', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.title is string &&
+        request.resource.data.title.size() > 0 &&
+        request.resource.data.description is string &&
+        request.resource.data.description.size() > 0 &&
+        request.resource.data.subject is string &&
+        request.resource.data.subject.size() > 0 &&
+        request.resource.data.dueDate is timestamp &&
+        request.resource.data.priority in ['low', 'medium', 'high'] &&
+        request.resource.data.isCompleted is bool &&
+        request.resource.data.createdAt is timestamp &&
+        request.resource.data.updatedAt is timestamp
+      );
+    }
+    
+    // Helper function to validate user data
+    function isValidUser() {
+      return (
+        request.resource.data.keys().hasAll([
+          'name', 'email', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() > 0 &&
+        request.resource.data.email is string &&
+        request.resource.data.email.size() > 0 &&
+        request.resource.data.createdAt is timestamp &&
+        request.resource.data.updatedAt is timestamp
+      );
+    }
+    
+    // Users Collection
+    match /users/{userId} {
+      // Allow read if authenticated and accessing own profile
+      allow read: if isAuthenticated() && isUser(userId);
+      
+      // Allow create if authenticated, creating own profile, and data is valid
+      allow create: if isAuthenticated() 
+        && isUser(userId) 
+        && isValidUser()
+        && request.resource.data.email == request.auth.token.email;
+      
+      // Allow update if authenticated, updating own profile, and data is valid
+      allow update: if isAuthenticated() 
+        && isUser(userId)
+        && (
+          // Allow partial updates
+          (!request.resource.data.keys().hasAny([
+            'name', 'email', 'profileImage', 'updatedAt'
+          ])) ||
+          (
+            // If email is being updated, it must match auth email
+            (!request.resource.data.keys().has('email') || 
+             request.resource.data.email == request.auth.token.email) &&
+            // Name must be valid if present
+            (!request.resource.data.keys().has('name') || 
+             request.resource.data.name is string && 
+             request.resource.data.name.size() > 0) &&
+            // Profile image must be string if present
+            (!request.resource.data.keys().has('profileImage') || 
+             request.resource.data.profileImage is string) &&
+            // UpdatedAt must be timestamp if present
+            (!request.resource.data.keys().has('updatedAt') || 
+             request.resource.data.updatedAt is timestamp)
+          )
+        );
+      
+      // Allow delete only if authenticated and deleting own profile
+      allow delete: if isAuthenticated() && isUser(userId);
+      
+      // Tasks subcollection
+      match /tasks/{taskId} {
+        // Allow read if authenticated and accessing own tasks
+        allow read: if isAuthenticated() && isUser(userId);
+        
+        // Allow create if authenticated, creating in own tasks, and task data is valid
+        allow create: if isAuthenticated() 
+          && isUser(userId)
+          && isValidTask()
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.isCompleted == false;  // New tasks start as incomplete
+        
+        // Allow update if authenticated, updating own task, and task data is valid
+        allow update: if isAuthenticated() 
+          && isUser(userId)
+          && (
+            // Allow partial updates
+            (!request.resource.data.keys().hasAny([
+              'title', 'description', 'subject', 'dueDate', 
+              'priority', 'isCompleted', 'updatedAt'
+            ])) ||
+            (
+              // Title must be valid if present
+              (!request.resource.data.keys().has('title') || 
+               request.resource.data.title is string && 
+               request.resource.data.title.size() > 0) &&
+              // Description must be valid if present
+              (!request.resource.data.keys().has('description') || 
+               request.resource.data.description is string && 
+               request.resource.data.description.size() > 0) &&
+              // Subject must be valid if present
+              (!request.resource.data.keys().has('subject') || 
+               request.resource.data.subject is string && 
+               request.resource.data.subject.size() > 0) &&
+              // Due date must be timestamp if present
+              (!request.resource.data.keys().has('dueDate') || 
+               request.resource.data.dueDate is timestamp) &&
+              // Priority must be valid if present
+              (!request.resource.data.keys().has('priority') || 
+               request.resource.data.priority in ['low', 'medium', 'high']) &&
+              // isCompleted must be boolean if present
+              (!request.resource.data.keys().has('isCompleted') || 
+               request.resource.data.isCompleted is bool) &&
+              // UpdatedAt must be timestamp if present
+              (!request.resource.data.keys().has('updatedAt') || 
+               request.resource.data.updatedAt is timestamp)
+            )
+          )
+          // Ensure createdAt and id cannot be modified
+          && !request.resource.data.keys().hasAny(['createdAt', 'id']);
+        
+        // Allow delete if authenticated and deleting own task
+        allow delete: if isAuthenticated() && isUser(userId);
+      }
+    }
+    
+    // Deny all other access
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
